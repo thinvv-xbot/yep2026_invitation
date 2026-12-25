@@ -7,16 +7,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // ------------------------------------------------------------------
-    // Reusable primitives
-    // ------------------------------------------------------------------
-    function isValidId(id) {
-      return id is string
-        && id.size() >= 1
-        && id.size() <= 128
-        && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
+    // ---- Primitive helpers ----
     function incoming() {
       return request.resource.data;
     }
@@ -29,197 +20,179 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerifiedEmail()
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Verified bootstrapped admin allowlist
+    function isAdmin() {
+      return isVerifiedUser()
         && request.auth.token.email == 'thinvv.xbot@gmail.com';
     }
 
-    function isAdmin() {
-      return isBootstrappedAdmin()
-        || (isVerifiedEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    // ---- Entity validation blueprint ----
+    function isValidPhotoDataUrl(val) {
+      return val is string
+        && val.size() <= 160000
+        && (
+          val.size() == 0
+          || (
+            val.size() > 23
+            && (
+              val[0:23] == 'data:image/jpeg;base64,'
+              || val[0:23] == 'data:image/webp;base64,'
+              || val[0:22] == 'data:image/png;base64,'
+            )
+          )
+        );
     }
 
-    function isOptionalString(data, field, maxLen) {
-      return !(field in data)
-        || (data[field] is string && data[field].size() <= maxLen);
+    function isValidGuestNames(data) {
+      return data.guestNames is list
+        && data.guestNames.size() <= 10
+        && data.guestNames.size() <= data.guestCount
+        && (
+          data.guestNames.size() == 0
+          || (data.guestNames[0] is string && data.guestNames[0].size() <= 80)
+        );
     }
 
-    function isValidPhotoUrl(data) {
-      return !('photoUrl' in data)
-        || (data.photoUrl is string
-          && data.photoUrl.size() <= 500
-          && data.photoUrl.matches('^(|https?://.+|/.+)$'));
+    function isValidAttendanceState(data) {
+      return (
+        data.attendance == 'yes'
+        && data.guestCount is int
+        && data.guestCount >= 0
+        && data.guestCount <= 10
+        && data.declineReason is string
+        && data.declineReason.size() == 0
+        && isValidGuestNames(data)
+      ) || (
+        data.attendance == 'no'
+        && data.guestCount is int
+        && data.guestCount == 0
+        && data.guestNames is list
+        && data.guestNames.size() == 0
+        && data.declineReason is string
+        && data.declineReason.size() >= 1
+        && data.declineReason.size() <= 160
+      );
     }
 
-    // Blueprint validation for /invitations/{invitationId}
-    function isValidInvitation(data) {
+    function isValidRegistration(data, userId) {
       return data.keys().hasAll([
-          'passId',
+          'userId',
+          'email',
           'fullName',
           'department',
           'attendance',
-          'ownerId',
+          'guestCount',
+          'guestNames',
+          'declineReason',
+          'iconicTitle',
+          'signatureQuote',
+          'photoDataUrl',
+          'passId',
           'createdAt',
           'updatedAt'
         ])
         && data.keys().hasOnly([
-          'passId',
+          'userId',
+          'email',
           'fullName',
           'department',
           'attendance',
+          'guestCount',
+          'guestNames',
+          'declineReason',
           'iconicTitle',
           'signatureQuote',
-          'photoUrl',
-          'ownerId',
+          'photoDataUrl',
+          'passId',
           'createdAt',
           'updatedAt'
         ])
-        && data.passId is string
-        && data.passId.size() >= 3
-        && data.passId.size() <= 64
-        && data.passId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userId is string
+        && data.userId == userId
+        && (data.userId == request.auth.uid || isAdmin())
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && (data.email == request.auth.token.email || isAdmin())
         && data.fullName is string
         && data.fullName.size() >= 2
-        && data.fullName.size() <= 120
+        && data.fullName.size() <= 100
         && data.department is string
         && data.department.size() >= 1
         && data.department.size() <= 80
         && data.attendance is string
-        && data.attendance in ['yes', 'no']
-        && isOptionalString(data, 'iconicTitle', 100)
-        && isOptionalString(data, 'signatureQuote', 200)
-        && isValidPhotoUrl(data)
-        && data.ownerId is string
-        && data.ownerId.size() >= 1
-        && data.ownerId.size() <= 128
-        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (data.attendance == 'yes' || data.attendance == 'no')
+        && data.iconicTitle is string
+        && data.iconicTitle.size() <= 80
+        && data.signatureQuote is string
+        && data.signatureQuote.size() <= 500
+        && isValidPhotoDataUrl(data.photoDataUrl)
+        && data.passId is string
+        && data.passId.size() >= 10
+        && data.passId.size() <= 24
+        && data.passId.matches('^XBT-2026-[A-Z0-9]+$')
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && isValidAttendanceState(data);
     }
 
-    // Blueprint validation for /invitations/{invitationId}/private/contact
-    function isValidPrivateContact(data) {
-      return data.keys().hasAll(['ownerId', 'updatedAt'])
-        && data.keys().hasOnly(['phone', 'email', 'ownerId', 'updatedAt'])
-        && (!('phone' in data)
-          || (data.phone is string
-            && data.phone.size() <= 32
-            && data.phone.matches('^[0-9+\\-\\s()]*$')))
-        && (!('email' in data)
-          || (data.email is string
-            && data.email.size() <= 120
-            && data.email.matches('^(|[^\\s@]+@[^\\s@]+\\.[^\\s@]+)$')))
-        && data.ownerId is string
-        && data.ownerId.size() >= 1
-        && data.ownerId.size() <= 128
-        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.updatedAt is timestamp;
-    }
+    // ---- Registrations collection (1 doc per authenticated Google UID) ----
+    match /registrations/{userId} {
+      // Owner can read own document; verified admin can read and list all registrations
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
 
-    function parentInvitationPath(invitationId) {
-      return /databases/$(database)/documents/invitations/$(invitationId);
-    }
-
-    // ------------------------------------------------------------------
-    // /invitations/{invitationId}
-    // Public single-document GET for shareable invite links (?id=passId).
-    // Strictly NO PII fields allowed on this document.
-    // ------------------------------------------------------------------
-    match /invitations/{invitationId} {
-      allow get: if isValidId(invitationId);
-
-      // List restricted to owners or verified admins (owner check first to avoid extra DB lookup)
-      allow list: if isVerifiedEmail()
-        && (resource.data.ownerId == request.auth.uid || isAdmin());
-
-      allow create: if isVerifiedEmail()
-        && isValidId(invitationId)
-        && isValidInvitation(incoming())
-        && incoming().passId == invitationId
-        && incoming().ownerId == request.auth.uid
+      // Single creation per UID, strictly validated against blueprint & server time
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidRegistration(incoming(), userId)
+        && incoming().userId == request.auth.uid
+        && incoming().email == request.auth.token.email
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedEmail()
-        && isValidId(invitationId)
-        && isValidInvitation(incoming())
+      // Owner or verified admin update with immutable identity, passId, and createdAt
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidRegistration(incoming(), userId)
+        && (isOwner(userId) || isAdmin())
+        && incoming().userId == existing().userId
+        && incoming().email == existing().email
         && incoming().passId == existing().passId
-        && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName',
           'department',
           'attendance',
+          'guestCount',
+          'guestNames',
+          'declineReason',
           'iconicTitle',
           'signatureQuote',
-          'photoUrl',
+          'photoDataUrl',
           'updatedAt'
         ]);
 
-      allow delete: if isVerifiedEmail()
-        && isValidId(invitationId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
-
-      // ----------------------------------------------------------------
-      // /invitations/{invitationId}/private/contact (Isolated PII)
-      // Master Gate: parent invitation must exist and caller must own it
-      // or be a verified admin.
-      // ----------------------------------------------------------------
-      match /private/{docId} {
-        allow get: if isVerifiedEmail()
-          && isValidId(invitationId)
-          && docId == 'contact'
-          && exists(parentInvitationPath(invitationId))
-          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin());
-
-        allow list: if false;
-
-        allow create: if isVerifiedEmail()
-          && isValidId(invitationId)
-          && docId == 'contact'
-          && isValidPrivateContact(incoming())
-          && incoming().ownerId == request.auth.uid
-          && incoming().updatedAt == request.time
-          && exists(parentInvitationPath(invitationId))
-          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin());
-
-        allow update: if isVerifiedEmail()
-          && isValidId(invitationId)
-          && docId == 'contact'
-          && isValidPrivateContact(incoming())
-          && incoming().ownerId == existing().ownerId
-          && incoming().updatedAt == request.time
-          && exists(parentInvitationPath(invitationId))
-          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin())
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'phone',
-            'email',
-            'updatedAt'
-          ]);
-
-        allow delete: if isVerifiedEmail()
-          && isValidId(invitationId)
-          && docId == 'contact'
-          && exists(parentInvitationPath(invitationId))
-          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin());
-      }
-    }
-
-    // ------------------------------------------------------------------
-    // /admins/{userId} — read-only admin allowlist markers
-    // ------------------------------------------------------------------
-    match /admins/{userId} {
-      allow get: if isVerifiedEmail()
-        && isValidId(userId)
-        && (userId == request.auth.uid || isBootstrappedAdmin());
-      allow list: if false;
-      allow create, update, delete: if false;
+      // Only verified admin can delete registration documents
+      allow delete: if isValidId(userId) && isAdmin();
     }
   }
 }

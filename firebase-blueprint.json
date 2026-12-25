@@ -1,139 +1,107 @@
 {
   "entities": {
-    "Invitation": {
-      "title": "Invitation",
-      "description": "Publicly shareable digital invitation card record (strictly free of PII like phone or email). Keyed by passId and rendered on the invitation frontpage.",
+    "Registration": {
+      "title": "Registration",
+      "description": "Shared YEP 2026 registration record stored by the registration form app at /registrations/{userId}. Document ID matches Firebase Auth UID.",
       "type": "object",
       "properties": {
-        "passId": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Owner Firebase Auth UID matching document ID."
+        },
+        "email": {
           "type": "string",
           "minLength": 3,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Unique invitation code matching the document ID (used in ?id=<passId>)."
+          "maxLength": 200,
+          "description": "Verified Google email of the registrant."
         },
         "fullName": {
           "type": "string",
           "minLength": 2,
-          "maxLength": 120,
-          "description": "Guest full name displayed on the frontpage ribbon."
+          "maxLength": 100,
+          "description": "Guest full name displayed on the invitation card."
         },
         "department": {
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
-          "description": "Guest team or department displayed on the invitation."
+          "description": "Guest department."
         },
         "attendance": {
           "type": "string",
           "enum": ["yes", "no"],
-          "description": "RSVP attendance confirmation status."
+          "description": "RSVP attendance status."
+        },
+        "guestCount": {
+          "type": "integer",
+          "description": "Number of accompanying family guests (0-10; 0 when attendance is 'no')."
+        },
+        "guestNames": {
+          "type": "array",
+          "description": "Names of accompanying guests (max 10 items, length <= guestCount, each <= 80 chars, [] when 'no')."
+        },
+        "declineReason": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Empty string when attending; 1-160 chars when declining."
         },
         "iconicTitle": {
           "type": "string",
-          "maxLength": 100,
-          "description": "Optional iconic title chosen during registration."
+          "maxLength": 80,
+          "description": "Optional iconic title chosen by the guest."
         },
         "signatureQuote": {
           "type": "string",
-          "maxLength": 200,
-          "description": "Optional short quote displayed on the invitation frontpage."
-        },
-        "photoUrl": {
-          "type": "string",
           "maxLength": 500,
-          "pattern": "^(|https?://.+|/.+)$",
-          "description": "Optional HTTPS or root-relative portrait URL for the guest."
+          "description": "Optional 2026 quote shared by the guest."
         },
-        "ownerId": {
+        "photoDataUrl": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth UID of the user who created the invitation record."
+          "maxLength": 160000,
+          "description": "Empty string or base64 data URL (JPEG/WebP/PNG) for guest portrait."
+        },
+        "passId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 24,
+          "pattern": "^XBT-2026-[A-Z0-9]+$",
+          "description": "Immutable Icon Pass code displayed on the invitation card."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the invitation was created (immutable)."
+          "description": "Immutable server timestamp when registration was created."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the invitation was last updated."
+          "description": "Server timestamp when registration was last updated."
         }
       },
       "required": [
-        "passId",
+        "userId",
+        "email",
         "fullName",
         "department",
         "attendance",
-        "ownerId",
+        "guestCount",
+        "guestNames",
+        "declineReason",
+        "iconicTitle",
+        "signatureQuote",
+        "photoDataUrl",
+        "passId",
         "createdAt",
         "updatedAt"
       ]
-    },
-    "InvitationPrivateContact": {
-      "title": "InvitationPrivateContact",
-      "description": "Strictly isolated PII contact record stored separately from the public invitation card.",
-      "type": "object",
-      "properties": {
-        "phone": {
-          "type": "string",
-          "maxLength": 32,
-          "pattern": "^[0-9+\\-\\s()]*$",
-          "description": "Optional guest phone number (restricted to owner or admin)."
-        },
-        "email": {
-          "type": "string",
-          "maxLength": 120,
-          "pattern": "^(|[^\\s@]+@[^\\s@]+\\.[^\\s@]+)$",
-          "description": "Optional guest email address (restricted to owner or admin)."
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth UID matching the parent invitation owner."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when contact details were last updated."
-        }
-      },
-      "required": ["ownerId", "updatedAt"]
-    },
-    "AdminMarker": {
-      "title": "AdminMarker",
-      "description": "Read-only admin role marker document managed out-of-band in Firebase Console.",
-      "type": "object",
-      "properties": {
-        "email": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": []
     }
   },
   "firestore": {
-    "/invitations/{invitationId}": {
-      "schema": { "$ref": "Invitation" },
-      "description": "Publicly readable (single-doc get only) invitation card records keyed by passId. No PII fields permitted."
-    },
-    "/invitations/{invitationId}/private/{docId}": {
-      "schema": { "$ref": "InvitationPrivateContact" },
-      "description": "Isolated PII subcollection (docId == 'contact') readable and writable only by the invitation owner or an admin."
-    },
-    "/admins/{userId}": {
-      "schema": { "$ref": "AdminMarker" },
-      "description": "Admin allowlist markers. Client writes are forbidden."
+    "/registrations/{userId}": {
+      "schema": { "$ref": "Registration" },
+      "description": "Shared registration documents from the existing registration form app (one document per Google Auth UID)."
     }
   }
 }

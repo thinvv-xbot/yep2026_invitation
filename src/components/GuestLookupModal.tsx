@@ -16,13 +16,13 @@ import { useAuth } from '../context/AuthContext';
 import { DEPARTMENTS } from '../data/eventContent';
 import {
   buildInvitationShareUrl,
-  deleteInvitation,
+  deleteRegistration,
   generatePassId,
-  getPrivateContact,
-  INVITATIONS_COLLECTION,
-  listManagedInvitations,
-  saveInvitation,
-  validateInvitationDraft,
+  listManagedRegistrations,
+  REGISTRATIONS_COLLECTION,
+  saveRegistration,
+  validateRegistrationDraft,
+  type LookupRegistrationResult,
 } from '../lib/invitationService';
 import type { InvitationDraft, InvitationRecord } from '../types/invitation';
 
@@ -33,29 +33,17 @@ interface GuestLookupModalProps {
   initialTab: ModalTab;
   activeInvitation: InvitationRecord | null;
   onClose: () => void;
-  onSelectInvitation: (passId: string) => Promise<boolean>;
+  onLookup: (identifier: string) => Promise<LookupRegistrationResult>;
   onInvitationApplied: (record: InvitationRecord) => void;
   onClearInvitation: () => void;
 }
-
-const EMPTY_DRAFT: InvitationDraft = {
-  passId: '',
-  fullName: '',
-  department: DEPARTMENTS[0],
-  attendance: 'yes',
-  iconicTitle: '',
-  signatureQuote: '',
-  photoUrl: '',
-  phone: '',
-  email: '',
-};
 
 export function GuestLookupModal({
   open,
   initialTab,
   activeInvitation,
   onClose,
-  onSelectInvitation,
+  onLookup,
   onInvitationApplied,
   onClearInvitation,
 }: GuestLookupModalProps) {
@@ -63,18 +51,31 @@ export function GuestLookupModal({
     useAuth();
 
   const [tab, setTab] = useState<ModalTab>(initialTab);
-  const [lookupCode, setLookupCode] = useState('');
+  const [lookupInput, setLookupInput] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Admin / Manage state
   const [records, setRecords] = useState<InvitationRecord[]>([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [manageError, setManageError] = useState<string | null>(null);
   const [editingRecord, setEditingRecord] = useState<InvitationRecord | null>(null);
   const [showEditor, setShowEditor] = useState(false);
-  const [draft, setDraft] = useState<InvitationDraft>(EMPTY_DRAFT);
+  const [guestNamesText, setGuestNamesText] = useState('');
+  const [draft, setDraft] = useState<InvitationDraft>({
+    userId: '',
+    email: '',
+    fullName: '',
+    department: DEPARTMENTS[0],
+    attendance: 'yes',
+    guestCount: 0,
+    guestNames: [],
+    declineReason: '',
+    iconicTitle: '',
+    signatureQuote: '',
+    photoDataUrl: '',
+    passId: '',
+  });
   const [draftErrors, setDraftErrors] = useState<Partial<Record<keyof InvitationDraft, string>>>(
     {}
   );
@@ -84,21 +85,21 @@ export function GuestLookupModal({
   useEffect(() => {
     if (open) {
       setTab(initialTab);
-      setLookupCode(activeInvitation?.passId || '');
+      setLookupInput(activeInvitation?.passId || activeInvitation?.userId || user?.uid || '');
       setLookupError(null);
       setManageError(null);
     }
-  }, [open, initialTab, activeInvitation?.passId]);
+  }, [open, initialTab, activeInvitation?.passId, activeInvitation?.userId, user?.uid]);
 
   const loadRecords = useCallback(async () => {
     if (!authReady || !user) return;
     setRecordsLoading(true);
     setManageError(null);
     try {
-      const list = await listManagedInvitations(user.uid, isAdmin);
+      const list = await listManagedRegistrations(user.uid, isAdmin);
       setRecords(list);
     } catch {
-      setManageError('Không thể tải danh sách khách mời từ Firebase.');
+      setManageError('Không thể tải danh sách đăng ký từ Firestore.');
     } finally {
       setRecordsLoading(false);
     }
@@ -121,12 +122,12 @@ export function GuestLookupModal({
 
   if (!open) return null;
 
-  const handleCopyShare = async (passId: string) => {
-    const url = buildInvitationShareUrl(passId);
+  const handleCopyShare = async (userId: string) => {
+    const url = buildInvitationShareUrl(userId);
     try {
       await navigator.clipboard.writeText(url);
-      setCopiedId(passId);
-      window.setTimeout(() => setCopiedId((curr) => (curr === passId ? null : curr)), 1800);
+      setCopiedId(userId);
+      window.setTimeout(() => setCopiedId((curr) => (curr === userId ? null : curr)), 1800);
     } catch {
       // Ignore clipboard failures in restricted iframes
     }
@@ -134,19 +135,23 @@ export function GuestLookupModal({
 
   const handleLookupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = lookupCode.trim();
+    const cleaned = lookupInput.trim();
     if (!cleaned) {
-      setLookupError('Vui lòng nhập mã mời (passId).');
+      setLookupError('Vui lòng nhập UID tài khoản Google của bạn.');
       return;
     }
     setLookupLoading(true);
     setLookupError(null);
     try {
-      const found = await onSelectInvitation(cleaned);
-      if (found) {
+      const result = await onLookup(cleaned);
+      if (result.status === 'found') {
         onClose();
+      } else if (result.status === 'permission_denied') {
+        setLookupError(
+          'Rules hiện tại chỉ cho phép chủ tài khoản đã đăng nhập đọc đúng registrations/{uid} của chính mình (allow list = false).'
+        );
       } else {
-        setLookupError(`Không tìm thấy thiệp mời với mã "${cleaned}" trong Firebase.`);
+        setLookupError(`Không tìm thấy đăng ký với mã "${cleaned}".`);
       }
     } catch {
       setLookupError('Không thể kết nối Firebase lúc này.');
@@ -156,82 +161,113 @@ export function GuestLookupModal({
   };
 
   const openCreateForm = () => {
+    if (!user) return;
     setEditingRecord(null);
-    setDraft(EMPTY_DRAFT);
     setDraftErrors({});
     setManageError(null);
+    setGuestNamesText('');
+    setDraft({
+      userId: user.uid,
+      email: user.email || '',
+      fullName: user.displayName || '',
+      department: DEPARTMENTS[0],
+      attendance: 'yes',
+      guestCount: 0,
+      guestNames: [],
+      declineReason: '',
+      iconicTitle: '',
+      signatureQuote: '',
+      photoDataUrl: '',
+      passId: generatePassId(user.displayName || 'IC'),
+    });
     setShowEditor(true);
   };
 
-  const openEditForm = async (record: InvitationRecord) => {
+  const openEditForm = (record: InvitationRecord) => {
     setEditingRecord(record);
     setDraftErrors({});
     setManageError(null);
+    setGuestNamesText(record.guestNames.join('\n'));
     setDraft({
-      passId: record.passId,
+      userId: record.userId,
+      email: record.email,
       fullName: record.fullName,
       department: record.department,
       attendance: record.attendance,
-      iconicTitle: record.iconicTitle || '',
-      signatureQuote: record.signatureQuote || '',
-      photoUrl: record.photoUrl || '',
-      phone: '',
-      email: '',
+      guestCount: record.guestCount,
+      guestNames: record.guestNames,
+      declineReason: record.declineReason,
+      iconicTitle: record.iconicTitle,
+      signatureQuote: record.signatureQuote,
+      photoDataUrl: record.photoDataUrl || '',
+      passId: record.passId,
     });
     setShowEditor(true);
-
-    const contact = await getPrivateContact(record.passId);
-    if (contact) {
-      setDraft((prev) => ({
-        ...prev,
-        phone: contact.phone || '',
-        email: contact.email || '',
-      }));
-    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || isSaving) return;
 
+    const parsedNames =
+      draft.attendance === 'no'
+        ? []
+        : guestNamesText
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean);
+
     const prepared: InvitationDraft = {
       ...draft,
-      passId: draft.passId.trim() || editingRecord?.passId || generatePassId(draft.fullName),
+      userId: editingRecord?.userId || user.uid,
+      email: editingRecord?.email || user.email || draft.email,
+      guestCount: draft.attendance === 'no' ? 0 : draft.guestCount,
+      guestNames: parsedNames,
+      declineReason: draft.attendance === 'no' ? draft.declineReason : '',
+      photoDataUrl: editingRecord?.photoDataUrl ?? draft.photoDataUrl ?? '',
+      passId:
+        editingRecord?.passId ||
+        draft.passId.trim().toUpperCase() ||
+        generatePassId(draft.fullName),
     };
-    const nextErrors = validateInvitationDraft(prepared);
+
+    const nextErrors = validateRegistrationDraft(prepared);
     setDraftErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSaving(true);
     setManageError(null);
     try {
-      const saved = await saveInvitation(prepared, user.uid, editingRecord);
+      const saved = await saveRegistration(prepared, editingRecord);
       setShowEditor(false);
       setEditingRecord(null);
       onInvitationApplied(saved);
       await loadRecords();
     } catch {
-      setManageError('Không thể lưu dữ liệu lên Firebase. Kiểm tra quyền hoặc định dạng trường.');
+      setManageError('Không thể lưu dữ liệu lên Firestore. Kiểm tra quyền hoặc ràng buộc field.');
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleDelete = async (passId: string) => {
-    setDeletingId(passId);
+  const handleDelete = async (userId: string) => {
+    if (!isAdmin) return;
+    setDeletingId(userId);
     setManageError(null);
     try {
-      await deleteInvitation(passId);
-      if (activeInvitation?.passId === passId) {
+      await deleteRegistration(userId);
+      if (activeInvitation?.userId === userId) {
         onClearInvitation();
       }
       await loadRecords();
     } catch {
-      setManageError('Không thể xóa bản ghi này.');
+      setManageError('Không thể xóa bản ghi này. Kiểm tra quyền Admin trên Firestore.');
     } finally {
       setDeletingId(null);
     }
   };
+
+  const ownRecordExists = records.some((r) => r.userId === user?.uid);
 
   return (
     <div
@@ -239,7 +275,7 @@ export function GuestLookupModal({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Tra cứu và quản lý thiệp mời"
+      aria-label="Tra cứu và chỉnh sửa dữ liệu đăng ký"
     >
       <div
         className="flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden border border-[#081228]/15 bg-[#FBFBFD] text-[#081228] shadow-[0_32px_70px_-20px_rgba(5,13,44,0.45)]"
@@ -249,7 +285,7 @@ export function GuestLookupModal({
         <div className="flex items-center justify-between border-b border-[#081228]/12 bg-[#071026] px-5 py-3.5 text-white">
           <div>
             <p className="font-mono text-[9.5px] tracking-[0.2em] text-[#35B8FF] uppercase">
-              Firebase · /{INVITATIONS_COLLECTION}
+              Firestore · /{REGISTRATIONS_COLLECTION}/&#123;userId&#125;
             </p>
             <h2 className="font-display text-base font-black italic uppercase tracking-[0.04em]">
               Dữ Liệu Thiệp Mời
@@ -279,7 +315,7 @@ export function GuestLookupModal({
                 : 'border-transparent text-[#53647E] hover:text-[#081228]'
             }`}
           >
-            Tra cứu mã mời
+            Thiệp của tôi
           </button>
           <button
             type="button"
@@ -290,7 +326,7 @@ export function GuestLookupModal({
                 : 'border-transparent text-[#53647E] hover:text-[#081228]'
             }`}
           >
-            Quản lý khách mời
+            {isAdmin ? 'Tất cả đăng ký (Admin)' : 'Chỉnh sửa đăng ký'}
           </button>
         </div>
 
@@ -298,51 +334,86 @@ export function GuestLookupModal({
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {tab === 'lookup' ? (
             <div className="space-y-4">
-              <p className="text-xs leading-relaxed text-[#43536E]">
-                Nhập mã mời (document ID trong collection{' '}
-                <code className="bg-[#081228]/[0.06] px-1 py-0.5 font-mono text-[11px] text-[#081228]">
-                  {INVITATIONS_COLLECTION}
-                </code>
-                ) hoặc mở trực tiếp bằng đường dẫn{' '}
-                <code className="bg-[#081228]/[0.06] px-1 py-0.5 font-mono text-[11px] text-[#081228]">
-                  ?id=MA_MOI
-                </code>
-                .
-              </p>
-
-              <form onSubmit={handleLookupSubmit} className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="lookup-pass-id"
-                    className="mb-1 block text-[10px] font-semibold tracking-[0.15em] text-[#3A4A66] uppercase"
+              {!user ? (
+                <div className="border border-[#126BFF]/25 bg-[#126BFF]/[0.04] p-4 text-center">
+                  <p className="font-display text-sm font-extrabold italic text-[#081228] uppercase">
+                    Mở thiệp của bạn bằng Google
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#43536E]">
+                    Rules Firestore hiện tại chỉ cho phép chủ tài khoản đọc đúng document{' '}
+                    <code className="bg-[#081228]/[0.06] px-1 py-0.5 font-mono text-[10.5px]">
+                      {REGISTRATIONS_COLLECTION}/&#123;userId&#125;
+                    </code>{' '}
+                    của mình.
+                  </p>
+                  {authError && (
+                    <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-rose-700">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{authError}</span>
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => void signInWithGoogle()}
+                    className="mt-3 inline-flex h-9 items-center justify-center gap-2 bg-[#126BFF] px-4 font-display text-[11px] font-extrabold italic tracking-[0.08em] text-white uppercase hover:bg-[#0D59DB] disabled:opacity-70 cursor-pointer"
                   >
-                    Mã mời (Pass ID)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="lookup-pass-id"
-                      type="text"
-                      value={lookupCode}
-                      onChange={(e) => {
-                        setLookupCode(e.target.value);
-                        setLookupError(null);
-                      }}
-                      placeholder="VD: XBT-2026-MA1234"
-                      className="h-10 flex-1 border border-[#081228]/18 bg-white px-3 font-mono text-xs text-[#081228] placeholder:text-[#8A98AD] focus:border-[#126BFF] focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={lookupLoading}
-                      className="flex h-10 items-center gap-1.5 bg-[#126BFF] px-4 font-display text-[11px] font-extrabold italic tracking-[0.08em] text-white uppercase hover:bg-[#0D59DB] disabled:opacity-70 cursor-pointer whitespace-nowrap"
-                    >
-                      {lookupLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Search className="h-3.5 w-3.5" />
-                      )}
-                      <span>Gắn vào thiệp</span>
-                    </button>
+                    {isSigningIn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>Đăng nhập Google</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 border border-[#081228]/12 bg-white px-3 py-2 text-xs">
+                  <div className="min-w-0">
+                    <span className="block truncate font-semibold text-[#081228]">
+                      {user.email}
+                    </span>
+                    <span className="block truncate font-mono text-[10px] text-[#53647E]">
+                      UID: {user.uid}
+                    </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => void signOutUser()}
+                    className="flex h-8 shrink-0 items-center gap-1 border border-[#081228]/16 px-2.5 text-[11px] text-[#43536E] hover:text-[#081228] cursor-pointer"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    <span>Thoát</span>
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleLookupSubmit} className="space-y-2.5 border-t border-[#081228]/10 pt-3">
+                <label
+                  htmlFor="lookup-pass-id"
+                  className="block text-[10px] font-semibold tracking-[0.15em] text-[#3A4A66] uppercase"
+                >
+                  {isAdmin ? 'Tra cứu bằng mã vé hoặc UID' : 'Tải lại bằng UID tài khoản'}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="lookup-pass-id"
+                    type="text"
+                    value={lookupInput}
+                    onChange={(e) => {
+                      setLookupInput(e.target.value);
+                      setLookupError(null);
+                    }}
+                    placeholder={isAdmin ? 'XBT-2026-NG4821 hoặc UID' : 'Nhập Firebase Auth UID'}
+                    className="h-10 flex-1 border border-[#081228]/18 bg-white px-3 font-mono text-xs text-[#081228] placeholder:text-[#8A98AD] focus:border-[#126BFF] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={lookupLoading}
+                    className="flex h-10 items-center gap-1.5 bg-[#071026] px-4 font-display text-[11px] font-extrabold italic tracking-[0.08em] text-white uppercase hover:bg-[#126BFF] disabled:opacity-70 cursor-pointer whitespace-nowrap"
+                  >
+                    {lookupLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Search className="h-3.5 w-3.5" />
+                    )}
+                    <span>Tải thiệp</span>
+                  </button>
                 </div>
 
                 {lookupError && (
@@ -354,11 +425,11 @@ export function GuestLookupModal({
               </form>
 
               {activeInvitation && (
-                <div className="border-t border-[#081228]/12 pt-4">
+                <div className="border-t border-[#081228]/12 pt-3">
                   <div className="flex items-center justify-between gap-3 border border-[#126BFF]/25 bg-[#126BFF]/[0.05] px-3.5 py-3">
                     <div className="min-w-0">
                       <p className="font-mono text-[9.5px] tracking-[0.14em] text-[#126BFF] uppercase">
-                        Đang hiển thị trên mặt trước
+                        Đang gắn trên mặt trước
                       </p>
                       <p className="mt-0.5 truncate font-display text-sm font-extrabold italic text-[#081228]">
                         {activeInvitation.fullName}
@@ -370,21 +441,21 @@ export function GuestLookupModal({
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => void handleCopyShare(activeInvitation.passId)}
+                        onClick={() => void handleCopyShare(activeInvitation.userId)}
                         className="flex h-8 items-center gap-1 border border-[#081228]/18 bg-white px-2.5 text-[11px] font-medium text-[#081228] hover:border-[#126BFF] hover:text-[#126BFF] cursor-pointer"
                       >
-                        {copiedId === activeInvitation.passId ? (
+                        {copiedId === activeInvitation.userId ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
                         ) : (
                           <Copy className="h-3.5 w-3.5" />
                         )}
-                        <span>{copiedId === activeInvitation.passId ? 'Đã chép' : 'Link'}</span>
+                        <span>{copiedId === activeInvitation.userId ? 'Đã chép' : 'Link'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => {
                           onClearInvitation();
-                          setLookupCode('');
+                          setLookupInput('');
                         }}
                         className="flex h-8 items-center border border-[#081228]/18 bg-white px-2.5 text-[11px] font-medium text-[#53647E] hover:border-rose-300 hover:text-rose-700 cursor-pointer"
                       >
@@ -403,10 +474,10 @@ export function GuestLookupModal({
           ) : !user ? (
             <div className="flex flex-col items-center py-6 text-center">
               <p className="font-display text-base font-extrabold italic text-[#081228] uppercase">
-                Đăng nhập để quản lý dữ liệu
+                Đăng nhập Google
               </p>
               <p className="mt-2 max-w-sm text-xs leading-relaxed text-[#43536E]">
-                Tạo, chỉnh sửa hoặc gắn nhanh bản ghi khách mời từ Firestore lên mặt trước thiệp mời và lấy link chia sẻ riêng cho từng người.
+                Đăng nhập đúng tài khoản Google đã điền form để xem hoặc cập nhật thông tin trên thiệp mời của bạn.
               </p>
               {authError && (
                 <p className="mt-3 flex items-center gap-1.5 text-xs text-rose-700">
@@ -428,7 +499,7 @@ export function GuestLookupModal({
             <form onSubmit={handleSave} className="space-y-3" noValidate>
               <div className="flex items-center justify-between border-b border-[#081228]/10 pb-2">
                 <p className="font-display text-xs font-extrabold italic text-[#081228] uppercase">
-                  {editingRecord ? `Chỉnh sửa · ${editingRecord.passId}` : 'Thêm khách mời mới'}
+                  {editingRecord ? `Sửa · ${editingRecord.passId}` : 'Tạo đăng ký mới'}
                 </p>
                 <button
                   type="button"
@@ -442,14 +513,14 @@ export function GuestLookupModal({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
-                    Mã mời (tự sinh nếu trống)
+                    Mã vé (passId)
                   </label>
                   <input
                     type="text"
                     disabled={Boolean(editingRecord)}
                     value={draft.passId}
                     onChange={(e) => setDraft((p) => ({ ...p, passId: e.target.value }))}
-                    placeholder="XBT-2026-MA1234"
+                    placeholder="XBT-2026-NG4821"
                     className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 font-mono text-xs disabled:bg-[#F0F2F6] disabled:text-[#64748B]"
                   />
                   {draftErrors.passId && (
@@ -469,7 +540,7 @@ export function GuestLookupModal({
                     className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
                   >
                     <option value="yes">Tham dự YEP 2026</option>
-                    <option value="no">Không tham dự (Gửi lời chúc)</option>
+                    <option value="no">Không tham dự</option>
                   </select>
                 </div>
               </div>
@@ -483,7 +554,6 @@ export function GuestLookupModal({
                     type="text"
                     value={draft.fullName}
                     onChange={(e) => setDraft((p) => ({ ...p, fullName: e.target.value }))}
-                    placeholder="VD: Nguyễn Minh Anh"
                     className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
                   />
                   {draftErrors.fullName && (
@@ -493,25 +563,83 @@ export function GuestLookupModal({
 
                 <div>
                   <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
-                    Phòng ban <span className="text-[#126BFF]">*</span>
+                    Bộ phận <span className="text-[#126BFF]">*</span>
                   </label>
-                  <input
-                    list="department-options"
-                    type="text"
+                  <select
                     value={draft.department}
                     onChange={(e) => setDraft((p) => ({ ...p, department: e.target.value }))}
                     className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
-                  />
-                  <datalist id="department-options">
+                  >
                     {DEPARTMENTS.map((dept) => (
-                      <option key={dept} value={dept} />
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
                     ))}
-                  </datalist>
+                  </select>
                   {draftErrors.department && (
                     <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.department}</p>
                   )}
                 </div>
               </div>
+
+              {draft.attendance === 'yes' ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
+                      Số người thân (0–10)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={draft.guestCount}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          guestCount: Math.max(0, Math.min(10, Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
+                    />
+                    {draftErrors.guestCount && (
+                      <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.guestCount}</p>
+                    )}
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
+                      Tên người thân (mỗi dòng 1 tên)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={guestNamesText}
+                      onChange={(e) => setGuestNamesText(e.target.value)}
+                      placeholder="Trần Thị B&#10;Nguyễn Văn C"
+                      className="w-full resize-none border border-[#081228]/18 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    {draftErrors.guestNames && (
+                      <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.guestNames}</p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
+                    Lý do vắng mặt <span className="text-[#126BFF]">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={draft.declineReason}
+                    onChange={(e) => setDraft((p) => ({ ...p, declineReason: e.target.value }))}
+                    className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
+                  />
+                  {draftErrors.declineReason && (
+                    <p className="mt-0.5 text-[10.5px] text-rose-700">
+                      {draftErrors.declineReason}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
@@ -519,6 +647,7 @@ export function GuestLookupModal({
                 </label>
                 <input
                   type="text"
+                  maxLength={80}
                   value={draft.iconicTitle}
                   onChange={(e) => setDraft((p) => ({ ...p, iconicTitle: e.target.value }))}
                   placeholder="VD: Kiến trúc sư đêm khuya"
@@ -531,67 +660,21 @@ export function GuestLookupModal({
 
               <div>
                 <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
-                  Câu nói ấn tượng
+                  Câu chia sẻ / quote 2026
                 </label>
                 <textarea
                   rows={2}
+                  maxLength={500}
                   value={draft.signatureQuote}
                   onChange={(e) => setDraft((p) => ({ ...p, signatureQuote: e.target.value }))}
-                  placeholder="Một câu ngắn tóm gọn hành trình 2026..."
+                  placeholder="Một năm bứt phá cùng team."
                   className="w-full resize-none border border-[#081228]/18 bg-white px-2.5 py-2 text-xs"
                 />
                 {draftErrors.signatureQuote && (
-                  <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.signatureQuote}</p>
+                  <p className="mt-0.5 text-[10.5px] text-rose-700">
+                    {draftErrors.signatureQuote}
+                  </p>
                 )}
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
-                  URL Ảnh chân dung (tùy chọn)
-                </label>
-                <input
-                  type="url"
-                  value={draft.photoUrl}
-                  onChange={(e) => setDraft((p) => ({ ...p, photoUrl: e.target.value }))}
-                  placeholder="https://..."
-                  className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 font-mono text-[11px]"
-                />
-                {draftErrors.photoUrl && (
-                  <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.photoUrl}</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 border-t border-[#081228]/10 pt-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
-                    Số điện thoại (riêng tư)
-                  </label>
-                  <input
-                    type="tel"
-                    value={draft.phone}
-                    onChange={(e) => setDraft((p) => ({ ...p, phone: e.target.value }))}
-                    placeholder="Lưu tách biệt ở private/contact"
-                    className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
-                  />
-                  {draftErrors.phone && (
-                    <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.phone}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#3A4A66] uppercase">
-                    Email (riêng tư)
-                  </label>
-                  <input
-                    type="email"
-                    value={draft.email}
-                    onChange={(e) => setDraft((p) => ({ ...p, email: e.target.value }))}
-                    placeholder="Lưu tách biệt ở private/contact"
-                    className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
-                  />
-                  {draftErrors.email && (
-                    <p className="mt-0.5 text-[10.5px] text-rose-700">{draftErrors.email}</p>
-                  )}
-                </div>
               </div>
 
               {manageError && (
@@ -618,18 +701,22 @@ export function GuestLookupModal({
                     {user.email}
                   </p>
                   <p className="font-mono text-[9.5px] text-[#53647E] uppercase">
-                    {isAdmin ? 'Admin · Tất cả bản ghi' : 'Bản ghi của bạn'}
+                    {isAdmin
+                      ? `Admin · ${records.length} đơn đăng ký`
+                      : 'Bản ghi theo UID hiện tại'}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={openCreateForm}
-                    className="flex h-8 items-center gap-1 bg-[#126BFF] px-2.5 text-[11px] font-semibold text-white hover:bg-[#0D59DB] cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Thêm</span>
-                  </button>
+                  {!ownRecordExists && (
+                    <button
+                      type="button"
+                      onClick={openCreateForm}
+                      className="flex h-8 items-center gap-1 bg-[#126BFF] px-2.5 text-[11px] font-semibold text-white hover:bg-[#0D59DB] cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Tạo</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void signOutUser()}
@@ -657,20 +744,23 @@ export function GuestLookupModal({
               ) : records.length === 0 ? (
                 <div className="border border-dashed border-[#081228]/20 px-4 py-8 text-center">
                   <p className="text-xs font-medium text-[#3A4A66]">
-                    Chưa có bản ghi khách mời nào trong Firebase.
+                    Tài khoản này chưa có document tại{' '}
+                    <code className="font-mono text-[#081228]">
+                      {REGISTRATIONS_COLLECTION}/{user.uid}
+                    </code>
+                    .
                   </p>
                   <p className="mt-1 text-[11px] text-[#64748B]">
-                    Bấm &ldquo;Thêm&rdquo; để tạo bản ghi mẫu hoặc kết nối repo form đăng ký ghi vào collection{' '}
-                    <code className="font-mono text-[#081228]">{INVITATIONS_COLLECTION}</code>.
+                    Lưu ý: rules hiện tại đặt <code className="font-mono">allow list: if false</code> nên không thể liệt kê đơn của người khác.
                   </p>
                 </div>
               ) : (
                 <ul className="divide-y divide-[#081228]/10 border-y border-[#081228]/12">
                   {records.map((rec) => {
-                    const isActive = activeInvitation?.passId === rec.passId;
+                    const isActive = activeInvitation?.userId === rec.userId;
                     return (
                       <li
-                        key={rec.passId}
+                        key={rec.userId}
                         className={`flex items-center justify-between gap-2 py-2.5 ${
                           isActive ? 'bg-[#126BFF]/[0.05] px-2 -mx-2' : ''
                         }`}
@@ -681,6 +771,7 @@ export function GuestLookupModal({
                           </p>
                           <p className="truncate font-mono text-[10px] text-[#53647E]">
                             {rec.passId} · {rec.department}
+                            {rec.guestCount > 0 ? ` · +${rec.guestCount}` : ''}
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
@@ -698,12 +789,12 @@ export function GuestLookupModal({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleCopyShare(rec.passId)}
+                            onClick={() => void handleCopyShare(rec.userId)}
                             className="flex h-7 w-7 items-center justify-center border border-[#081228]/15 bg-white text-[#43536E] hover:text-[#126BFF] cursor-pointer"
                             title="Sao chép link thiệp mời"
                             aria-label="Sao chép link thiệp mời"
                           >
-                            {copiedId === rec.passId ? (
+                            {copiedId === rec.userId ? (
                               <Check className="h-3 w-3 text-emerald-600" />
                             ) : (
                               <Copy className="h-3 w-3" />
@@ -711,27 +802,29 @@ export function GuestLookupModal({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void openEditForm(rec)}
+                            onClick={() => openEditForm(rec)}
                             className="flex h-7 w-7 items-center justify-center border border-[#081228]/15 bg-white text-[#43536E] hover:text-[#081228] cursor-pointer"
                             title="Chỉnh sửa"
                             aria-label="Chỉnh sửa"
                           >
                             <Edit3 className="h-3 w-3" />
                           </button>
-                          <button
-                            type="button"
-                            disabled={deletingId === rec.passId}
-                            onClick={() => void handleDelete(rec.passId)}
-                            className="flex h-7 w-7 items-center justify-center border border-[#081228]/15 bg-white text-[#53647E] hover:border-rose-300 hover:text-rose-700 disabled:opacity-50 cursor-pointer"
-                            title="Xóa"
-                            aria-label="Xóa"
-                          >
-                            {deletingId === rec.passId ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <Trash2 className="h-3 w-3" />
-                            )}
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              disabled={deletingId === rec.userId}
+                              onClick={() => void handleDelete(rec.userId)}
+                              className="flex h-7 w-7 items-center justify-center border border-[#081228]/15 bg-white text-[#53647E] hover:border-rose-300 hover:text-rose-700 disabled:opacity-50 cursor-pointer"
+                              title="Xóa"
+                              aria-label="Xóa"
+                            >
+                              {deletingId === rec.userId ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
                         </div>
                       </li>
                     );

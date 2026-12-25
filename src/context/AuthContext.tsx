@@ -61,8 +61,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError(null);
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Trình duyệt đã chặn cửa sổ đăng nhập. Vui lòng cho phép pop-up.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${window.location.hostname}" chưa được thêm vào Authorized Domains trong Firebase Authentication.`
+        );
       } else {
-        setAuthError('Đăng nhập Google không thành công. Vui lòng thử lại.');
+        setAuthError(
+          `Đăng nhập Google thất bại${code ? ` (${code})` : ''}. Vui lòng thử lại.`
+        );
       }
     } finally {
       setIsSigningIn(false);

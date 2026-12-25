@@ -1,33 +1,51 @@
-import { Check, RotateCw, Search, Share2, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { Check, Loader2, LogIn, LogOut, RotateCw, Search, Share2, SlidersHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GuestLookupModal, type ModalTab } from './components/GuestLookupModal';
 import { InvitationCard } from './components/InvitationCard';
-import { AuthProvider } from './context/AuthContext';
-import { buildInvitationShareUrl, getInvitationById } from './lib/invitationService';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import {
+  buildInvitationShareUrl,
+  getRegistrationByUserId,
+  listManagedRegistrations,
+  lookupRegistration,
+  type LookupRegistrationResult,
+} from './lib/invitationService';
 import type { CardSide, InvitationRecord } from './types/invitation';
 
-function readInitialPassIdFromUrl(): string | null {
+function readInitialIdentifierFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
-  return params.get('id') || params.get('passId') || params.get('code');
+  return params.get('uid') || params.get('id') || params.get('passId') || params.get('code');
 }
 
-function syncUrlPassId(passId: string | null) {
+function syncUrlUid(userId: string | null) {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
+  url.searchParams.delete('id');
   url.searchParams.delete('passId');
   url.searchParams.delete('code');
-  if (passId) {
-    url.searchParams.set('id', passId);
+  if (userId) {
+    url.searchParams.set('uid', userId);
   } else {
-    url.searchParams.delete('id');
+    url.searchParams.delete('uid');
   }
   window.history.replaceState({}, '', url.toString());
 }
 
 function InvitationStudio() {
+  const {
+    user,
+    authReady,
+    isAdmin,
+    isSigningIn,
+    authError,
+    clearAuthError,
+    signInWithGoogle,
+    signOutUser,
+  } = useAuth();
+
   const [side, setSide] = useState<CardSide>('front');
   const [invitation, setInvitation] = useState<InvitationRecord | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -37,34 +55,132 @@ function InvitationStudio() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<ModalTab>('lookup');
 
-  const loadInvitation = useCallback(async (passId: string): Promise<boolean> => {
-    setIsLoading(true);
-    setNotice(null);
-    try {
-      const record = await getInvitationById(passId);
-      if (record) {
-        setInvitation(record);
-        setSide('front');
-        syncUrlPassId(record.passId);
-        return true;
-      }
-      setInvitation(null);
-      setNotice(`Không tìm thấy thiệp mời với mã "${passId}".`);
-      return false;
-    } catch {
-      setNotice('Không thể tải dữ liệu khách mời từ Firebase.');
-      return false;
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const initialUrlIdRef = useRef<string | null>(readInitialIdentifierFromUrl());
+  const autoLoadedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const initialId = readInitialPassIdFromUrl();
-    if (initialId) {
-      void loadInvitation(initialId);
+    if (authError) {
+      setNotice(authError);
     }
-  }, [loadInvitation]);
+  }, [authError]);
+
+  // Close modal immediately if user signs out or is not admin
+  useEffect(() => {
+    if (!isAdmin && modalOpen) {
+      setModalOpen(false);
+    }
+  }, [isAdmin, modalOpen]);
+
+  const performLookup = useCallback(
+    async (identifier: string): Promise<LookupRegistrationResult> => {
+      if (!isAdmin) {
+        return { status: 'permission_denied' };
+      }
+      setIsLoading(true);
+      setNotice(null);
+      clearAuthError();
+      try {
+        const result = await lookupRegistration(identifier);
+        if (result.status === 'found') {
+          setInvitation(result.record);
+          setSide('front');
+          syncUrlUid(result.record.userId);
+        } else if (result.status === 'permission_denied') {
+          setNotice(
+            'Tài khoản không có quyền tra cứu mã thiệp này. Vui lòng kiểm tra firestore.rules.'
+          );
+        } else {
+          setNotice(`Không tìm thấy đăng ký với mã "${identifier}".`);
+        }
+        return result;
+      } catch {
+        setNotice('Không thể tải dữ liệu khách mời từ Firestore.');
+        return { status: 'not_found' };
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [clearAuthError, isAdmin]
+  );
+
+  // Only verified admin can open another guest's ?uid=... / ?passId=... link
+  useEffect(() => {
+    if (!authReady || !isAdmin) return;
+    const initialId = initialUrlIdRef.current;
+    if (!initialId) return;
+    initialUrlIdRef.current = null;
+    void performLookup(initialId);
+  }, [authReady, isAdmin, performLookup]);
+
+  // Auto-load signed-in user's own registration (or latest record for admin)
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      autoLoadedUidRef.current = null;
+      setInvitation(null);
+      syncUrlUid(null);
+      return;
+    }
+    if (autoLoadedUidRef.current === user.uid) return;
+    if (isAdmin && initialUrlIdRef.current) return;
+    if (invitation && invitation.userId === user.uid) {
+      autoLoadedUidRef.current = user.uid;
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoading(true);
+    setNotice(null);
+
+    void getRegistrationByUserId(user.uid)
+      .then(async (result) => {
+        if (cancelled) return;
+        autoLoadedUidRef.current = user.uid;
+
+        if (result.status === 'found') {
+          setInvitation(result.record);
+          setSide('front');
+          syncUrlUid(isAdmin ? result.record.userId : null);
+          return;
+        }
+        if (isAdmin) {
+          const allRecords = await listManagedRegistrations(user.uid, true);
+          if (cancelled) return;
+          if (allRecords.length > 0) {
+            setInvitation(allRecords[0]);
+            setSide('front');
+            syncUrlUid(allRecords[0].userId);
+            return;
+          }
+        }
+        if (result.status === 'permission_denied') {
+          setNotice(
+            `[permission-denied] Không đọc được registrations/${user.uid} (email: ${user.email}, verified: ${user.emailVerified}).`
+          );
+          return;
+        }
+        if (!invitation) {
+          setNotice(
+            isAdmin
+              ? `Đã đăng nhập Admin (${user.email}) nhưng chưa đọc được đơn nào từ database.`
+              : `Tài khoản ${user.email || user.uid} chưa có dữ liệu đăng ký.`
+          );
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setNotice(`Lỗi đọc Firestore: ${msg}`);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin, invitation]);
 
   const handleFlip = useCallback((nextSide?: CardSide) => {
     setSide((prev) => nextSide ?? (prev === 'front' ? 'back' : 'front'));
@@ -98,8 +214,8 @@ function InvitationStudio() {
   }, [handleFlip, modalOpen]);
 
   const handleCopyLink = async () => {
-    if (!invitation) return;
-    const shareUrl = buildInvitationShareUrl(invitation.passId);
+    if (!invitation || !isAdmin) return;
+    const shareUrl = buildInvitationShareUrl(invitation.userId);
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
@@ -113,13 +229,21 @@ function InvitationStudio() {
     setInvitation(record);
     setSide('front');
     setNotice(null);
-    syncUrlPassId(record.passId);
+    syncUrlUid(isAdmin ? record.userId : null);
   };
 
   const handleClearInvitation = () => {
     setInvitation(null);
     setNotice(null);
-    syncUrlPassId(null);
+    syncUrlUid(null);
+  };
+
+  const handleSignOut = async () => {
+    setNotice(null);
+    setInvitation(null);
+    autoLoadedUidRef.current = null;
+    syncUrlUid(null);
+    await signOutUser();
   };
 
   return (
@@ -128,12 +252,12 @@ function InvitationStudio() {
 
       <main className="relative z-20 flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden">
         {notice && (
-          <div className="flex max-w-[460px] items-center gap-2 border border-[#081228]/15 bg-white/90 px-3.5 py-2 text-xs text-[#3A4A66] shadow-sm backdrop-blur-sm">
-            <span className="truncate">{notice}</span>
+          <div className="flex max-w-[460px] items-center gap-2 border border-[#081228]/15 bg-white/92 px-3.5 py-2 text-xs text-[#3A4A66] shadow-sm backdrop-blur-sm">
+            <span className="min-w-0 flex-1">{notice}</span>
             <button
               type="button"
               onClick={() => setNotice(null)}
-              className="ml-auto font-mono text-[10px] font-semibold text-[#126BFF] uppercase cursor-pointer"
+              className="shrink-0 font-mono text-[10px] font-semibold text-[#126BFF] uppercase cursor-pointer"
             >
               Đóng
             </button>
@@ -158,54 +282,90 @@ function InvitationStudio() {
             <span>{side === 'front' ? 'Lật mặt sau' : 'Lật mặt trước'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setModalTab('lookup');
-              setModalOpen(true);
-            }}
-            className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#126BFF] hover:text-[#081228] cursor-pointer whitespace-nowrap"
-          >
-            <Search className="h-3.5 w-3.5 text-[#126BFF]" />
-            <span>{invitation ? invitation.passId : 'Tra cứu mã mời'}</span>
-          </button>
-
-          {invitation && (
+          {!user && authReady && (
             <button
               type="button"
-              onClick={() => void handleCopyLink()}
-              className="flex h-9 items-center gap-1.5 border border-[#126BFF]/35 bg-[#126BFF] px-3.5 text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#0D59DB] cursor-pointer whitespace-nowrap"
+              disabled={isSigningIn}
+              onClick={() => void signInWithGoogle()}
+              className="flex h-9 items-center gap-1.5 border border-[#126BFF]/35 bg-[#126BFF] px-3.5 text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#0D59DB] disabled:opacity-70 cursor-pointer whitespace-nowrap"
             >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
-              <span>{copied ? 'Đã sao chép' : 'Chia sẻ'}</span>
+              {isSigningIn ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LogIn className="h-3.5 w-3.5" />
+              )}
+              <span>Mở thiệp của tôi</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setModalTab('manage');
-              setModalOpen(true);
-            }}
-            className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3 text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] cursor-pointer whitespace-nowrap"
-            aria-label="Quản lý khách mời"
-            title="Quản lý khách mời"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Quản lý</span>
-          </button>
+          {/* Admin-only controls (thinvv.xbot@gmail.com) */}
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalTab('lookup');
+                  setModalOpen(true);
+                }}
+                className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#126BFF] hover:text-[#081228] cursor-pointer whitespace-nowrap"
+              >
+                <Search className="h-3.5 w-3.5 text-[#126BFF]" />
+                <span>{invitation?.passId || 'Tìm mã thiệp'}</span>
+              </button>
+
+              {invitation && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLink()}
+                  className="flex h-9 items-center gap-1.5 border border-[#126BFF]/35 bg-[#126BFF] px-3.5 text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#0D59DB] cursor-pointer whitespace-nowrap"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
+                  <span>{copied ? 'Đã sao chép' : 'Chia sẻ'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setModalTab('manage');
+                  setModalOpen(true);
+                }}
+                className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3 text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] cursor-pointer whitespace-nowrap"
+                aria-label="Quản lý đăng ký"
+                title="Quản lý đăng ký"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Quản lý</span>
+              </button>
+            </>
+          )}
+
+          {user && (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3 text-[11.5px] font-medium text-[#53647E] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] cursor-pointer whitespace-nowrap"
+              title={`Đăng xuất (${user.email || ''})`}
+              aria-label="Đăng xuất"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Đăng xuất</span>
+            </button>
+          )}
         </div>
       </main>
 
-      <GuestLookupModal
-        open={modalOpen}
-        initialTab={modalTab}
-        activeInvitation={invitation}
-        onClose={() => setModalOpen(false)}
-        onSelectInvitation={loadInvitation}
-        onInvitationApplied={handleInvitationApplied}
-        onClearInvitation={handleClearInvitation}
-      />
+      {isAdmin && (
+        <GuestLookupModal
+          open={modalOpen}
+          initialTab={modalTab}
+          activeInvitation={invitation}
+          onClose={() => setModalOpen(false)}
+          onLookup={performLookup}
+          onInvitationApplied={handleInvitationApplied}
+          onClearInvitation={handleClearInvitation}
+        />
+      )}
     </div>
   );
 }

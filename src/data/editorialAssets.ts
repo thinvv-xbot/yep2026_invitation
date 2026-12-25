@@ -17,7 +17,6 @@ export interface EditorialAssetSlot {
 
 /**
  * Centralized visual slot registry for the two-sided Invitation Card.
- * When a guest record in Firebase supplies `photoUrl`, it overrides `invitationPortrait.src`.
  */
 export const EDITORIAL_ASSETS = {
   invitationPortrait: {
@@ -25,7 +24,7 @@ export const EDITORIAL_ASSETS = {
     pageNumber: '01',
     section: 'Thư mời',
     placeholderTitle: 'Chờ bổ sung ảnh',
-    placeholderHint: 'Gắn photoUrl từ Firebase hoặc ảnh chân dung XBOT (2:3)',
+    placeholderHint: 'Chân dung XBOT (2:3)',
     aspectRatio: '2:3',
     status: 'placeholder',
     src: null,
