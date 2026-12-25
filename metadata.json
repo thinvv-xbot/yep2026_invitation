@@ -1,0 +1,6 @@
+{
+  "name": "XBOT YEP 2026 — Thiệp Mời",
+  "description": "Thiệp mời điện tử hai mặt tương tác cho Year End Party 2026: The Icons Issue, đồng bộ dữ liệu khách mời trực tiếp từ Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

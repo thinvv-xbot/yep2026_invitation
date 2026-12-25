@@ -1,0 +1,225 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable primitives
+    // ------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail()
+        && request.auth.token.email == 'thinvv.xbot@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidPhotoUrl(data) {
+      return !('photoUrl' in data)
+        || (data.photoUrl is string
+          && data.photoUrl.size() <= 500
+          && data.photoUrl.matches('^(|https?://.+|/.+)$'));
+    }
+
+    // Blueprint validation for /invitations/{invitationId}
+    function isValidInvitation(data) {
+      return data.keys().hasAll([
+          'passId',
+          'fullName',
+          'department',
+          'attendance',
+          'ownerId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'passId',
+          'fullName',
+          'department',
+          'attendance',
+          'iconicTitle',
+          'signatureQuote',
+          'photoUrl',
+          'ownerId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.passId is string
+        && data.passId.size() >= 3
+        && data.passId.size() <= 64
+        && data.passId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 120
+        && data.department is string
+        && data.department.size() >= 1
+        && data.department.size() <= 80
+        && data.attendance is string
+        && data.attendance in ['yes', 'no']
+        && isOptionalString(data, 'iconicTitle', 100)
+        && isOptionalString(data, 'signatureQuote', 200)
+        && isValidPhotoUrl(data)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Blueprint validation for /invitations/{invitationId}/private/contact
+    function isValidPrivateContact(data) {
+      return data.keys().hasAll(['ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['phone', 'email', 'ownerId', 'updatedAt'])
+        && (!('phone' in data)
+          || (data.phone is string
+            && data.phone.size() <= 32
+            && data.phone.matches('^[0-9+\\-\\s()]*$')))
+        && (!('email' in data)
+          || (data.email is string
+            && data.email.size() <= 120
+            && data.email.matches('^(|[^\\s@]+@[^\\s@]+\\.[^\\s@]+)$')))
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedAt is timestamp;
+    }
+
+    function parentInvitationPath(invitationId) {
+      return /databases/$(database)/documents/invitations/$(invitationId);
+    }
+
+    // ------------------------------------------------------------------
+    // /invitations/{invitationId}
+    // Public single-document GET for shareable invite links (?id=passId).
+    // Strictly NO PII fields allowed on this document.
+    // ------------------------------------------------------------------
+    match /invitations/{invitationId} {
+      allow get: if isValidId(invitationId);
+
+      // List restricted to owners or verified admins (owner check first to avoid extra DB lookup)
+      allow list: if isVerifiedEmail()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedEmail()
+        && isValidId(invitationId)
+        && isValidInvitation(incoming())
+        && incoming().passId == invitationId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedEmail()
+        && isValidId(invitationId)
+        && isValidInvitation(incoming())
+        && incoming().passId == existing().passId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName',
+          'department',
+          'attendance',
+          'iconicTitle',
+          'signatureQuote',
+          'photoUrl',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedEmail()
+        && isValidId(invitationId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // ----------------------------------------------------------------
+      // /invitations/{invitationId}/private/contact (Isolated PII)
+      // Master Gate: parent invitation must exist and caller must own it
+      // or be a verified admin.
+      // ----------------------------------------------------------------
+      match /private/{docId} {
+        allow get: if isVerifiedEmail()
+          && isValidId(invitationId)
+          && docId == 'contact'
+          && exists(parentInvitationPath(invitationId))
+          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin());
+
+        allow list: if false;
+
+        allow create: if isVerifiedEmail()
+          && isValidId(invitationId)
+          && docId == 'contact'
+          && isValidPrivateContact(incoming())
+          && incoming().ownerId == request.auth.uid
+          && incoming().updatedAt == request.time
+          && exists(parentInvitationPath(invitationId))
+          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin());
+
+        allow update: if isVerifiedEmail()
+          && isValidId(invitationId)
+          && docId == 'contact'
+          && isValidPrivateContact(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && exists(parentInvitationPath(invitationId))
+          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'phone',
+            'email',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedEmail()
+          && isValidId(invitationId)
+          && docId == 'contact'
+          && exists(parentInvitationPath(invitationId))
+          && (get(parentInvitationPath(invitationId)).data.ownerId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // /admins/{userId} — read-only admin allowlist markers
+    // ------------------------------------------------------------------
+    match /admins/{userId} {
+      allow get: if isVerifiedEmail()
+        && isValidId(userId)
+        && (userId == request.auth.uid || isBootstrappedAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}
