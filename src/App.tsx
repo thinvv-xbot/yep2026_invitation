@@ -1,9 +1,10 @@
-import { Check, Loader2, LogIn, LogOut, RotateCw, Search, Share2, SlidersHorizontal } from 'lucide-react';
+import { Check, Loader2, LogOut, RotateCw, Search, Share2, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GuestLookupModal, type ModalTab } from './components/GuestLookupModal';
 import { InvitationCard } from './components/InvitationCard';
+import { SignInGate } from './components/SignInGate';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import {
   buildInvitationShareUrl,
@@ -187,6 +188,7 @@ function InvitationStudio() {
   }, []);
 
   useEffect(() => {
+    if (!authReady || !user) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (modalOpen || e.repeat) return;
       const active = document.activeElement;
@@ -211,7 +213,7 @@ function InvitationStudio() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleFlip, modalOpen]);
+  }, [authReady, user, handleFlip, modalOpen]);
 
   const handleCopyLink = async () => {
     if (!invitation || !isAdmin) return;
@@ -247,112 +249,115 @@ function InvitationStudio() {
   };
 
   return (
-    <div className="relative flex h-dvh w-full max-w-[100vw] flex-col items-center justify-center overflow-hidden bg-[#F4F3EF] px-3 py-4 text-[#14171F]">
+    <div className="relative flex h-dvh w-full max-w-[100vw] flex-col items-center justify-center overflow-hidden bg-[#F4F3EF] pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.875rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] text-[#14171F]">
       <AmbientBackdrop />
 
       <main className="relative z-20 flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden">
-        {notice && (
-          <div className="flex max-w-[460px] items-center gap-2 border border-[#081228]/15 bg-white/92 px-3.5 py-2 text-xs text-[#3A4A66] shadow-sm backdrop-blur-sm">
-            <span className="min-w-0 flex-1">{notice}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="shrink-0 font-mono text-[10px] font-semibold text-[#126BFF] uppercase cursor-pointer"
-            >
-              Đóng
-            </button>
+        {!authReady ? (
+          <div className="flex flex-col items-center gap-2.5 border border-[#081228]/12 bg-white/90 px-6 py-5 text-xs text-[#43536E] shadow-sm backdrop-blur-sm">
+            <Loader2 className="h-5 w-5 animate-spin text-[#126BFF]" />
+            <span className="font-mono text-[10px] tracking-[0.18em] uppercase">
+              Đang kiểm tra đăng nhập...
+            </span>
           </div>
-        )}
-
-        <InvitationCard
-          side={side}
-          invitation={invitation}
-          isLoading={isLoading}
-          onFlip={handleFlip}
-        />
-
-        {/* Minimal studio control strip below card */}
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleFlip()}
-            className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 text-[11.5px] font-semibold text-[#081228] shadow-sm backdrop-blur-sm transition-colors hover:border-[#126BFF] hover:text-[#126BFF] cursor-pointer whitespace-nowrap"
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-            <span>{side === 'front' ? 'Lật mặt sau' : 'Lật mặt trước'}</span>
-          </button>
-
-          {!user && authReady && (
-            <button
-              type="button"
-              disabled={isSigningIn}
-              onClick={() => void signInWithGoogle()}
-              className="flex h-9 items-center gap-1.5 border border-[#126BFF]/35 bg-[#126BFF] px-3.5 text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#0D59DB] disabled:opacity-70 cursor-pointer whitespace-nowrap"
-            >
-              {isSigningIn ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <LogIn className="h-3.5 w-3.5" />
-              )}
-              <span>Mở thiệp của tôi</span>
-            </button>
-          )}
-
-          {/* Admin-only controls (thinvv.xbot@gmail.com) */}
-          {isAdmin && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalTab('lookup');
-                  setModalOpen(true);
-                }}
-                className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#126BFF] hover:text-[#081228] cursor-pointer whitespace-nowrap"
-              >
-                <Search className="h-3.5 w-3.5 text-[#126BFF]" />
-                <span>{invitation?.passId || 'Tìm mã thiệp'}</span>
-              </button>
-
-              {invitation && (
+        ) : !user ? (
+          <SignInGate
+            isSigningIn={isSigningIn}
+            authError={authError}
+            onSignIn={() => void signInWithGoogle()}
+          />
+        ) : (
+          <>
+            {notice && (
+              <div className="flex max-w-[460px] items-center gap-2 border border-[#081228]/15 bg-white/92 px-3.5 py-2 text-xs text-[#3A4A66] shadow-sm backdrop-blur-sm">
+                <span className="min-w-0 flex-1">{notice}</span>
                 <button
                   type="button"
-                  onClick={() => void handleCopyLink()}
-                  className="flex h-9 items-center gap-1.5 border border-[#126BFF]/35 bg-[#126BFF] px-3.5 text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#0D59DB] cursor-pointer whitespace-nowrap"
+                  onClick={() => setNotice(null)}
+                  className="shrink-0 font-mono text-[10px] font-semibold text-[#126BFF] uppercase cursor-pointer"
                 >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
-                  <span>{copied ? 'Đã sao chép' : 'Chia sẻ'}</span>
+                  Đóng
                 </button>
+              </div>
+            )}
+
+            <InvitationCard
+              side={side}
+              invitation={invitation}
+              isLoading={isLoading}
+              onFlip={handleFlip}
+            />
+
+            {/* Minimal studio control strip below card */}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleFlip()}
+                className="flex h-10 sm:h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-4 sm:px-3.5 text-[12px] sm:text-[11.5px] font-semibold text-[#081228] shadow-sm backdrop-blur-sm transition-colors hover:border-[#126BFF] hover:text-[#126BFF] active:scale-[0.98] cursor-pointer whitespace-nowrap"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>{side === 'front' ? 'Lật mặt sau' : 'Lật mặt trước'}</span>
+              </button>
+
+              {/* Admin-only controls (thinvv.xbot@gmail.com) */}
+              {isAdmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalTab('lookup');
+                      setModalOpen(true);
+                    }}
+                    className="flex h-10 sm:h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 text-[12px] sm:text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#126BFF] hover:text-[#081228] active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                  >
+                    <Search className="h-3.5 w-3.5 text-[#126BFF]" />
+                    <span>{invitation?.passId || 'Tìm mã thiệp'}</span>
+                  </button>
+
+                  {invitation && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLink()}
+                      className="flex h-10 sm:h-9 items-center gap-1.5 border border-[#126BFF]/35 bg-[#126BFF] px-3.5 text-[12px] sm:text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#0D59DB] active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    >
+                      {copied ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Share2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copied ? 'Đã sao chép' : 'Chia sẻ'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalTab('manage');
+                      setModalOpen(true);
+                    }}
+                    className="flex h-10 sm:h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 sm:px-3 text-[12px] sm:text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    aria-label="Quản lý đăng ký"
+                    title="Quản lý đăng ký"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Quản lý</span>
+                  </button>
+                </>
               )}
 
               <button
                 type="button"
-                onClick={() => {
-                  setModalTab('manage');
-                  setModalOpen(true);
-                }}
-                className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3 text-[11.5px] font-medium text-[#3A4A66] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] cursor-pointer whitespace-nowrap"
-                aria-label="Quản lý đăng ký"
-                title="Quản lý đăng ký"
+                onClick={() => void handleSignOut()}
+                className="flex h-10 sm:h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3.5 sm:px-3 text-[12px] sm:text-[11.5px] font-medium text-[#53647E] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                title={`Đăng xuất (${user.email || ''})`}
+                aria-label="Đăng xuất"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Quản lý</span>
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Đăng xuất</span>
               </button>
-            </>
-          )}
-
-          {user && (
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="flex h-9 items-center gap-1.5 border border-[#081228]/16 bg-white/90 px-3 text-[11.5px] font-medium text-[#53647E] shadow-sm backdrop-blur-sm transition-colors hover:border-[#081228]/40 hover:text-[#081228] cursor-pointer whitespace-nowrap"
-              title={`Đăng xuất (${user.email || ''})`}
-              aria-label="Đăng xuất"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Đăng xuất</span>
-            </button>
-          )}
-        </div>
+            </div>
+          </>
+        )}
       </main>
 
       {isAdmin && (

@@ -14,11 +14,12 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { DEPARTMENTS } from '../data/eventContent';
+import { ACTIVE_DATABASE_ID } from '../lib/firebase';
 import {
   buildInvitationShareUrl,
   deleteRegistration,
   generatePassId,
-  listManagedRegistrations,
+  listManagedRegistrationsWithStatus,
   REGISTRATIONS_COLLECTION,
   saveRegistration,
   validateRegistrationDraft,
@@ -96,8 +97,16 @@ export function GuestLookupModal({
     setRecordsLoading(true);
     setManageError(null);
     try {
-      const list = await listManagedRegistrations(user.uid, isAdmin);
+      const { records: list, listDenied } = await listManagedRegistrationsWithStatus(
+        user.uid,
+        isAdmin
+      );
       setRecords(list);
+      if (isAdmin && listDenied) {
+        setManageError(
+          `Firestore từ chối quyền list trên database "${ACTIVE_DATABASE_ID}". Hãy chắc chắn đã Publish firestore.rules mới (có quyền isAdmin() cho ${user.email}) vào đúng database này trên Firebase Console.`
+        );
+      }
     } catch {
       setManageError('Không thể tải danh sách đăng ký từ Firestore.');
     } finally {
@@ -148,7 +157,7 @@ export function GuestLookupModal({
         onClose();
       } else if (result.status === 'permission_denied') {
         setLookupError(
-          'Rules hiện tại chỉ cho phép chủ tài khoản đã đăng nhập đọc đúng registrations/{uid} của chính mình (allow list = false).'
+          `Firestore từ chối quyền đọc mã "${cleaned}" trên database "${ACTIVE_DATABASE_ID}". Hãy kiểm tra đã Publish firestore.rules có isAdmin() vào đúng database này chưa.`
         );
       } else {
         setLookupError(`Không tìm thấy đăng ký với mã "${cleaned}".`);
@@ -751,7 +760,7 @@ export function GuestLookupModal({
                     .
                   </p>
                   <p className="mt-1 text-[11px] text-[#64748B]">
-                    Lưu ý: rules hiện tại đặt <code className="font-mono">allow list: if false</code> nên không thể liệt kê đơn của người khác.
+                    Database đang kết nối: <code className="font-mono">{ACTIVE_DATABASE_ID}</code>.
                   </p>
                 </div>
               ) : (

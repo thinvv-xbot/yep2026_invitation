@@ -286,18 +286,23 @@ export async function lookupRegistration(
   return getRegistrationByUserId(trimmed);
 }
 
+export interface ManagedRegistrationsResult {
+  records: InvitationRecord[];
+  listDenied: boolean;
+}
+
 /**
- * Bounded list fetch for verified admin (falls back to single own document for non-admins).
+ * Bounded list fetch for verified admin (reports listDenied when Firestore rules reject listing).
  */
-export async function listManagedRegistrations(
+export async function listManagedRegistrationsWithStatus(
   userId: string,
   isAdminUser: boolean
-): Promise<InvitationRecord[]> {
-  if (!userId) return [];
+): Promise<ManagedRegistrationsResult> {
+  if (!userId) return { records: [], listDenied: false };
 
   if (!isAdminUser) {
     const own = await getRegistrationByUserId(userId);
-    return own.status === 'found' ? [own.record] : [];
+    return { records: own.status === 'found' ? [own.record] : [], listDenied: false };
   }
 
   const path = REGISTRATIONS_COLLECTION;
@@ -307,14 +312,31 @@ export async function listManagedRegistrations(
     const rows = snap.docs.map((d) =>
       normalizeRegistration(d.id, d.data() as Record<string, unknown>)
     );
-    return rows.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return {
+      records: rows.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+      listDenied: false,
+    };
   } catch (error) {
     if (isPermissionDeniedError(error)) {
       const own = await getRegistrationByUserId(userId);
-      return own.status === 'found' ? [own.record] : [];
+      return {
+        records: own.status === 'found' ? [own.record] : [],
+        listDenied: true,
+      };
     }
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+/**
+ * Bounded list fetch helper returning just the registration records.
+ */
+export async function listManagedRegistrations(
+  userId: string,
+  isAdminUser: boolean
+): Promise<InvitationRecord[]> {
+  const { records } = await listManagedRegistrationsWithStatus(userId, isAdminUser);
+  return records;
 }
 
 /**
