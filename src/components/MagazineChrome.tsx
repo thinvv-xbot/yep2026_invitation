@@ -423,7 +423,7 @@ export function PageFolioHeader({
       <span className="font-mono tabular-nums">{pageNumber}</span>
       <span className="truncate px-2">{sectionTitle}</span>
       <span
-        className={`hidden sm:inline font-display font-bold italic tracking-[0.14em] ${
+        className={`shrink-0 font-display font-bold italic tracking-[0.14em] ${
           isLight ? 'text-[#081228]' : 'text-[#EEF3FA]/82'
         }`}
       >

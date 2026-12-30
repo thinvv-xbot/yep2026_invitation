@@ -1,11 +1,22 @@
-import { Check, Loader2, LogOut, RotateCw, Search, Share2, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Loader2,
+  LogOut,
+  RotateCw,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Ticket,
+  User,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GuestLookupModal, type ModalTab } from './components/GuestLookupModal';
 import { InvitationCard } from './components/InvitationCard';
 import { SignInGate } from './components/SignInGate';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { getCompanionPasses } from './lib/companions';
 import {
   buildInvitationShareUrl,
   getRegistrationByUserId,
@@ -49,6 +60,7 @@ function InvitationStudio() {
 
   const [side, setSide] = useState<CardSide>('front');
   const [invitation, setInvitation] = useState<InvitationRecord | null>(null);
+  const [activeCompanionIndex, setActiveCompanionIndex] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -58,6 +70,20 @@ function InvitationStudio() {
 
   const initialUrlIdRef = useRef<string | null>(readInitialIdentifierFromUrl());
   const autoLoadedUidRef = useRef<string | null>(null);
+
+  const companionPasses = useMemo(
+    () => getCompanionPasses(invitation),
+    [invitation]
+  );
+
+  useEffect(() => {
+    setActiveCompanionIndex(null);
+  }, [invitation?.userId, companionPasses.length]);
+
+  const handleSelectCompanion = useCallback((index: number | null) => {
+    setActiveCompanionIndex(index);
+    setSide('front');
+  }, []);
 
   useEffect(() => {
     if (authError) {
@@ -281,10 +307,61 @@ function InvitationStudio() {
               </div>
             )}
 
+            {companionPasses.length > 0 && (
+              <div
+                className="flex max-w-full flex-wrap items-center justify-center gap-1.5"
+                role="tablist"
+                aria-label="Chọn thiệp mời nhân viên hoặc người thân đi cùng"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCompanionIndex === null}
+                  onClick={() => handleSelectCompanion(null)}
+                  className={`flex h-9 sm:h-8 items-center gap-1.5 border px-3 text-[11.5px] font-semibold shadow-sm touch-manipulation transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap ${
+                    activeCompanionIndex === null
+                      ? 'border-[#081228] bg-[#081228] text-white'
+                      : 'border-[#081228]/16 bg-white/90 text-[#3A4A66] hover:border-[#126BFF] hover:text-[#081228]'
+                  }`}
+                >
+                  <User className="h-3.5 w-3.5 shrink-0" />
+                  <span>Thiệp nhân viên</span>
+                </button>
+
+                {companionPasses.map((comp) => {
+                  const isActive = activeCompanionIndex === comp.index;
+                  return (
+                    <button
+                      key={`${comp.index}-${comp.name}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => handleSelectCompanion(comp.index)}
+                      title={`Xem thiệp mời của ${comp.name}`}
+                      className={`flex h-9 sm:h-8 max-w-[205px] items-center gap-1.5 border px-3 text-[11.5px] font-semibold shadow-sm touch-manipulation transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap ${
+                        isActive
+                          ? 'border-[#126BFF] bg-[#126BFF] text-white shadow-[0_6px_16px_-6px_rgba(18,107,255,0.65)]'
+                          : 'border-[#126BFF]/28 bg-white/92 text-[#0D3E8A] hover:border-[#126BFF] hover:bg-[#126BFF]/8'
+                      }`}
+                    >
+                      <Ticket className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        {companionPasses.length > 1
+                          ? `Người thân ${comp.index + 1}: ${comp.name}`
+                          : `Người thân: ${comp.name}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <InvitationCard
               side={side}
               invitation={invitation}
               isLoading={isLoading}
+              activeCompanionIndex={activeCompanionIndex}
+              onSelectCompanion={handleSelectCompanion}
               onFlip={handleFlip}
             />
 

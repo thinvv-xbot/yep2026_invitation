@@ -91,6 +91,11 @@ service cloud.firestore {
       );
     }
 
+    function isValidOptionalShortText(data, key, maxLen) {
+      return !(key in data)
+        || (data[key] is string && data[key].size() <= maxLen);
+    }
+
     function isValidRegistration(data, userId) {
       return data.keys().hasAll([
           'userId',
@@ -120,6 +125,8 @@ service cloud.firestore {
           'iconicTitle',
           'signatureQuote',
           'photoDataUrl',
+          'tableNumber',
+          'seatNumber',
           'passId',
           'createdAt',
           'updatedAt'
@@ -144,6 +151,8 @@ service cloud.firestore {
         && data.signatureQuote is string
         && data.signatureQuote.size() <= 500
         && isValidPhotoDataUrl(data.photoDataUrl)
+        && isValidOptionalShortText(data, 'tableNumber', 40)
+        && isValidOptionalShortText(data, 'seatNumber', 40)
         && data.passId is string
         && data.passId.size() >= 10
         && data.passId.size() <= 24
@@ -165,31 +174,53 @@ service cloud.firestore {
         && isValidRegistration(incoming(), userId)
         && incoming().userId == request.auth.uid
         && incoming().email == request.auth.token.email
+        && (!('tableNumber' in incoming()) || incoming().tableNumber == '' || isAdmin())
+        && (!('seatNumber' in incoming()) || incoming().seatNumber == '' || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      // Owner or verified admin update with immutable identity, passId, and createdAt
+      // Owner updates personal fields; only verified admin can set tableNumber & seatNumber
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidRegistration(incoming(), userId)
-        && (isOwner(userId) || isAdmin())
         && incoming().userId == existing().userId
         && incoming().email == existing().email
         && incoming().passId == existing().passId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'fullName',
-          'department',
-          'attendance',
-          'guestCount',
-          'guestNames',
-          'declineReason',
-          'iconicTitle',
-          'signatureQuote',
-          'photoDataUrl',
-          'updatedAt'
-        ]);
+        && (
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'department',
+              'attendance',
+              'guestCount',
+              'guestNames',
+              'declineReason',
+              'iconicTitle',
+              'signatureQuote',
+              'photoDataUrl',
+              'updatedAt'
+            ])
+          ) || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'department',
+              'attendance',
+              'guestCount',
+              'guestNames',
+              'declineReason',
+              'iconicTitle',
+              'signatureQuote',
+              'photoDataUrl',
+              'tableNumber',
+              'seatNumber',
+              'updatedAt'
+            ])
+          )
+        );
 
       // Only verified admin can delete registration documents
       allow delete: if isValidId(userId) && isAdmin();

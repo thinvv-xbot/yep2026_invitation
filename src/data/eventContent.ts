@@ -17,6 +17,37 @@ export const EVENT_CONFIG = {
   barcodeDigits: '100 10000 00101 000011',
 } as const;
 
+export const EVENT_TIMELINE = [
+  {
+    act: 'ACT 01',
+    time: '17:30',
+    title: 'Thảm Xanh',
+    detail: 'Ký tên lưu niệm & chụp ảnh tại Studio Bìa Tạp Chí',
+    highlight: false,
+  },
+  {
+    act: 'ACT 02',
+    time: '18:30',
+    title: 'Sân Khấu Chính',
+    detail: 'Chia sẻ tổng kết 2026 & trao giải XBOT Icons',
+    highlight: true,
+  },
+  {
+    act: 'ACT 03',
+    time: '19:30',
+    title: 'Gala Dinner',
+    detail: 'Tiệc tối, biểu diễn văn nghệ & bốc thăm may mắn',
+    highlight: false,
+  },
+  {
+    act: 'ACT 04',
+    time: '21:00',
+    title: 'Afterparty',
+    detail: 'Nâng ly chúc mừng năm mới & giao lưu tự do',
+    highlight: false,
+  },
+] as const;
+
 export const INVITATION_COPY = {
   headline: 'BẠN LÀ MỘT PHẦN CÂU CHUYỆN.',
   intro:

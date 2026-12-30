@@ -12,6 +12,8 @@ export interface InvitationRecord {
   iconicTitle: string;
   signatureQuote: string;
   photoDataUrl: string;
+  tableNumber: string;
+  seatNumber: string;
   passId: string;
   createdAt: string | null;
   updatedAt: string | null;
@@ -29,7 +31,15 @@ export interface InvitationDraft {
   iconicTitle: string;
   signatureQuote: string;
   photoDataUrl: string;
+  tableNumber: string;
+  seatNumber: string;
   passId: string;
 }
 
 export type CardSide = 'front' | 'back';
+
+export interface CompanionPassItem {
+  index: number;
+  name: string;
+  passCode: string;
+}

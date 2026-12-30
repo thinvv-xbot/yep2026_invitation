@@ -10,6 +10,8 @@ interface InvitationCardProps {
   side: CardSide;
   invitation: InvitationRecord | null;
   isLoading: boolean;
+  activeCompanionIndex: number | null;
+  onSelectCompanion: (index: number | null) => void;
   onFlip: (nextSide?: CardSide) => void;
 }
 
@@ -53,6 +55,8 @@ export function InvitationCard({
   side,
   invitation,
   isLoading,
+  activeCompanionIndex,
+  onSelectCompanion,
   onFlip,
 }: InvitationCardProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -184,10 +188,10 @@ export function InvitationCard({
       p.lastFrameTime = now;
 
       const reduced = reducedMotionRef.current;
-      const stiffness = p.isDragging ? 320 : p.isHovering ? 120 : reduced ? 420 : 122;
-      const damping = p.isDragging ? 30 : p.isHovering ? 20 : reduced ? 44 : 19.5;
+      const stiffness = p.isDragging ? 320 : p.isHovering ? 120 : reduced ? 420 : 155;
+      const damping = p.isDragging ? 30 : p.isHovering ? 20 : reduced ? 44 : 23;
 
-      const targetLift = p.isDragging ? 0.9 : p.isHovering ? 0.25 : 0;
+      const targetLift = p.isDragging ? 0.9 : p.isHovering ? 0.22 : 0;
 
       // Damped spring integration
       const accY = (p.targetY - p.rotY) * stiffness - p.velY * damping;
@@ -290,7 +294,8 @@ export function InvitationCard({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) {
+    if ((e.target as HTMLElement).closest('button, a, [role="tab"], input, select, textarea')) {
+      physicsRef.current.dragMoved = false;
       return;
     }
 
@@ -349,8 +354,8 @@ export function InvitationCard({
       return;
     }
 
-    // Gentle hover tilt on desktop mice when not dragging
-    if (e.pointerType !== 'mouse' || reducedMotionRef.current) return;
+    // Smooth 3D hover tilt on desktop mice; freeze target while pressing a button so clicks never jitter
+    if (e.pointerType !== 'mouse' || reducedMotionRef.current || e.buttons !== 0) return;
     const stage = stageRef.current;
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
@@ -359,8 +364,8 @@ export function InvitationCard({
     const baseHalfTurn = Math.round(p.targetY / 180) * 180;
 
     p.isHovering = true;
-    p.targetY = baseHalfTurn + nx * 7.5;
-    p.targetX = -ny * 6.5;
+    p.targetY = baseHalfTurn + nx * 5.2;
+    p.targetX = -ny * 4.5;
     wakeLoop();
   };
 
@@ -422,6 +427,13 @@ export function InvitationCard({
       onFlip(nextSide);
     }
 
+    // Clear dragMoved right after the current gesture event turn so a future button tap is never swallowed
+    if (p.dragMoved) {
+      window.setTimeout(() => {
+        physicsRef.current.dragMoved = false;
+      }, 0);
+    }
+
     wakeLoop();
   };
 
@@ -436,6 +448,10 @@ export function InvitationCard({
   };
 
   const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button, a, [role="tab"]')) {
+      physicsRef.current.dragMoved = false;
+      return;
+    }
     if (physicsRef.current.dragMoved) {
       e.preventDefault();
       e.stopPropagation();
@@ -475,17 +491,29 @@ export function InvitationCard({
 
           <div ref={innerRef} className="card-inner">
             {/* FRONT FACE — Page04Invitation */}
-            <div className="card-face card-face-front" aria-hidden={isFlipped}>
+            <div
+              className={`card-face card-face-front ${
+                isFlipped ? 'z-0 pointer-events-none' : 'z-10 pointer-events-auto'
+              }`}
+              aria-hidden={isFlipped}
+            >
               <Page04Invitation
                 invitation={invitation}
                 isLoading={isLoading}
+                activeCompanionIndex={activeCompanionIndex}
+                onSelectCompanion={onSelectCompanion}
                 onFlipToDetails={() => onFlip('back')}
               />
               <div ref={frontGlareRef} className="card-dynamic-glare" aria-hidden="true" />
             </div>
 
             {/* BACK FACE — Page03EventDetails */}
-            <div className="card-face card-face-back" aria-hidden={!isFlipped}>
+            <div
+              className={`card-face card-face-back ${
+                isFlipped ? 'z-10 pointer-events-auto' : 'z-0 pointer-events-none'
+              }`}
+              aria-hidden={!isFlipped}
+            >
               <Page03EventDetails onFlipToFront={() => onFlip('front')} />
               <div ref={backGlareRef} className="card-dynamic-glare" aria-hidden="true" />
             </div>

@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { DEPARTMENTS } from '../data/eventContent';
-import { ACTIVE_DATABASE_ID } from '../lib/firebase';
+import { ACTIVE_DATABASE_ID, isPermissionDeniedError } from '../lib/firebase';
 import {
   buildInvitationShareUrl,
   deleteRegistration,
@@ -75,6 +75,8 @@ export function GuestLookupModal({
     iconicTitle: '',
     signatureQuote: '',
     photoDataUrl: '',
+    tableNumber: '',
+    seatNumber: '',
     passId: '',
   });
   const [draftErrors, setDraftErrors] = useState<Partial<Record<keyof InvitationDraft, string>>>(
@@ -187,6 +189,8 @@ export function GuestLookupModal({
       iconicTitle: '',
       signatureQuote: '',
       photoDataUrl: '',
+      tableNumber: '',
+      seatNumber: '',
       passId: generatePassId(user.displayName || 'IC'),
     });
     setShowEditor(true);
@@ -209,6 +213,8 @@ export function GuestLookupModal({
       iconicTitle: record.iconicTitle,
       signatureQuote: record.signatureQuote,
       photoDataUrl: record.photoDataUrl || '',
+      tableNumber: record.tableNumber || '',
+      seatNumber: record.seatNumber || '',
       passId: record.passId,
     });
     setShowEditor(true);
@@ -234,6 +240,8 @@ export function GuestLookupModal({
       guestNames: parsedNames,
       declineReason: draft.attendance === 'no' ? draft.declineReason : '',
       photoDataUrl: editingRecord?.photoDataUrl ?? draft.photoDataUrl ?? '',
+      tableNumber: isAdmin ? draft.tableNumber : editingRecord?.tableNumber || '',
+      seatNumber: isAdmin ? draft.seatNumber : editingRecord?.seatNumber || '',
       passId:
         editingRecord?.passId ||
         draft.passId.trim().toUpperCase() ||
@@ -247,13 +255,19 @@ export function GuestLookupModal({
     setIsSaving(true);
     setManageError(null);
     try {
-      const saved = await saveRegistration(prepared, editingRecord);
+      const saved = await saveRegistration(prepared, editingRecord, isAdmin);
       setShowEditor(false);
       setEditingRecord(null);
       onInvitationApplied(saved);
       await loadRecords();
-    } catch {
-      setManageError('Không thể lưu dữ liệu lên Firestore. Kiểm tra quyền hoặc ràng buộc field.');
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        setManageError(
+          `Firestore từ chối quyền lưu trên database "${ACTIVE_DATABASE_ID}". Hãy chắc chắn bạn đã copy và Publish file firestore.rules mới nhất (đã cho phép isAdmin() cập nhật tableNumber và seatNumber) lên đúng database này trên Firebase Console.`
+        );
+      } else {
+        setManageError('Không thể lưu dữ liệu lên Firestore. Kiểm tra quyền hoặc ràng buộc field.');
+      }
     } finally {
       setIsSaving(false);
     }
@@ -686,6 +700,48 @@ export function GuestLookupModal({
                 )}
               </div>
 
+              {isAdmin && (
+                <div className="grid grid-cols-1 gap-3 border border-[#126BFF]/20 bg-[#126BFF]/[0.04] p-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#126BFF] uppercase">
+                      Số bàn (Admin)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={draft.tableNumber}
+                      onChange={(e) => setDraft((p) => ({ ...p, tableNumber: e.target.value }))}
+                      placeholder="VD: Bàn 05"
+                      className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
+                    />
+                    {draftErrors.tableNumber && (
+                      <p className="mt-0.5 text-[10.5px] text-rose-700">
+                        {draftErrors.tableNumber}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold tracking-[0.14em] text-[#126BFF] uppercase">
+                      Số ghế (Admin)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={draft.seatNumber}
+                      onChange={(e) => setDraft((p) => ({ ...p, seatNumber: e.target.value }))}
+                      placeholder="VD: A12"
+                      className="h-9 w-full border border-[#081228]/18 bg-white px-2.5 text-xs"
+                    />
+                    {draftErrors.seatNumber && (
+                      <p className="mt-0.5 text-[10.5px] text-rose-700">
+                        {draftErrors.seatNumber}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {manageError && (
                 <p className="flex items-start gap-1.5 text-xs text-rose-700">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -781,6 +837,8 @@ export function GuestLookupModal({
                           <p className="truncate font-mono text-[10px] text-[#53647E]">
                             {rec.passId} · {rec.department}
                             {rec.guestCount > 0 ? ` · +${rec.guestCount}` : ''}
+                            {rec.tableNumber ? ` · Bàn ${rec.tableNumber}` : ''}
+                            {rec.seatNumber ? ` · Ghế ${rec.seatNumber}` : ''}
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">

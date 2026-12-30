@@ -62,6 +62,16 @@
           "maxLength": 160000,
           "description": "Empty string or base64 data URL (JPEG/WebP/PNG) for guest portrait."
         },
+        "tableNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional table assignment managed exclusively by verified admin."
+        },
+        "seatNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional seat assignment managed exclusively by verified admin."
+        },
         "passId": {
           "type": "string",
           "minLength": 10,

@@ -44,6 +44,8 @@ export const FIELD_LIMITS = {
   iconicTitle: { max: 80 },
   signatureQuote: { max: 500 },
   photoDataUrl: { max: 160000 },
+  tableNumber: { max: 40 },
+  seatNumber: { max: 40 },
   passId: { min: 10, max: 24 },
 } as const;
 
@@ -121,6 +123,8 @@ function normalizeRegistration(
     signatureQuote:
       typeof raw.signatureQuote === 'string' ? raw.signatureQuote.trim() : '',
     photoDataUrl: isValidPhotoDataUrl(rawPhoto) ? rawPhoto : '',
+    tableNumber: typeof raw.tableNumber === 'string' ? raw.tableNumber.trim() : '',
+    seatNumber: typeof raw.seatNumber === 'string' ? raw.seatNumber.trim() : '',
     passId: typeof raw.passId === 'string' ? raw.passId.trim() : '',
     createdAt: formatTimestamp(raw.createdAt),
     updatedAt: formatTimestamp(raw.updatedAt),
@@ -190,6 +194,12 @@ export function validateRegistrationDraft(
   }
   if (!isValidPhotoDataUrl(draft.photoDataUrl)) {
     errors.photoDataUrl = 'Ảnh không đúng định dạng JPEG/WebP/PNG hoặc vượt quá dung lượng.';
+  }
+  if (draft.tableNumber.trim().length > FIELD_LIMITS.tableNumber.max) {
+    errors.tableNumber = `Số bàn tối đa ${FIELD_LIMITS.tableNumber.max} ký tự.`;
+  }
+  if (draft.seatNumber.trim().length > FIELD_LIMITS.seatNumber.max) {
+    errors.seatNumber = `Số ghế tối đa ${FIELD_LIMITS.seatNumber.max} ký tự.`;
   }
   if (
     passId &&
@@ -357,7 +367,8 @@ export async function deleteRegistration(userId: string): Promise<void> {
  */
 export async function saveRegistration(
   draft: InvitationDraft,
-  existingRecord: InvitationRecord | null
+  existingRecord: InvitationRecord | null,
+  isAdminUser = false
 ): Promise<InvitationRecord> {
   const userId = existingRecord?.userId || draft.userId.trim();
   const email = (existingRecord?.email || draft.email).trim().slice(0, FIELD_LIMITS.email.max);
@@ -379,6 +390,12 @@ export async function saveRegistration(
   const iconicTitle = draft.iconicTitle.trim().slice(0, FIELD_LIMITS.iconicTitle.max);
   const signatureQuote = draft.signatureQuote.trim().slice(0, FIELD_LIMITS.signatureQuote.max);
   const photoDataUrl = isValidPhotoDataUrl(draft.photoDataUrl) ? draft.photoDataUrl : '';
+  const tableNumber = isAdminUser
+    ? draft.tableNumber.trim().slice(0, FIELD_LIMITS.tableNumber.max)
+    : existingRecord?.tableNumber || '';
+  const seatNumber = isAdminUser
+    ? draft.seatNumber.trim().slice(0, FIELD_LIMITS.seatNumber.max)
+    : existingRecord?.seatNumber || '';
   const passId =
     existingRecord?.passId ||
     (draft.passId.trim().toUpperCase() && PASS_ID_PATTERN.test(draft.passId.trim().toUpperCase())
@@ -390,7 +407,7 @@ export async function saveRegistration(
 
   if (existingRecord) {
     try {
-      await updateDoc(docRef, {
+      const updatePayload: Record<string, unknown> = {
         fullName,
         department,
         attendance,
@@ -401,13 +418,22 @@ export async function saveRegistration(
         signatureQuote,
         photoDataUrl,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (isAdminUser) {
+        if (tableNumber !== (existingRecord.tableNumber || '')) {
+          updatePayload.tableNumber = tableNumber;
+        }
+        if (seatNumber !== (existingRecord.seatNumber || '')) {
+          updatePayload.seatNumber = seatNumber;
+        }
+      }
+      await updateDoc(docRef, updatePayload);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   } else {
     try {
-      await setDoc(docRef, {
+      const createPayload: Record<string, unknown> = {
         userId,
         email,
         fullName,
@@ -422,7 +448,12 @@ export async function saveRegistration(
         passId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (isAdminUser) {
+        createPayload.tableNumber = tableNumber;
+        createPayload.seatNumber = seatNumber;
+      }
+      await setDoc(docRef, createPayload);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }
@@ -445,6 +476,8 @@ export async function saveRegistration(
     iconicTitle,
     signatureQuote,
     photoDataUrl,
+    tableNumber,
+    seatNumber,
     passId,
     createdAt: existingRecord?.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
